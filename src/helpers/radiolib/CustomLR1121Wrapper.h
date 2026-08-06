@@ -44,9 +44,6 @@ public:
     return airtime < 200 ? 200 : airtime;   // at least 200 millis
   }
 
-  float getLastRSSI() const override { return ((CustomLR1121 *)_radio)->getRSSI(); }
-  float getLastSNR() const override { return ((CustomLR1121 *)_radio)->getSNR(); }
-
   uint8_t getSpreadingFactor() const override { return ((CustomLR1121 *)_radio)->getSpreadingFactor(); }
   
   bool supportsRxBoostedGain() const override { return true; }
