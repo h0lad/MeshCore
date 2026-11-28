@@ -295,3 +295,47 @@ TEST_P(BudgetRefill, MatchesTheConfiguredDutyCycle) {
 
 INSTANTIATE_TEST_SUITE_P(RepeaterChain, BudgetRefill, ::testing::Combine(
     ::testing::Values(0.5f, 1.0f, 1.5f, 2.0f, 3.0f, 9.0f), ::testing::Values(1, 7)));
+
+// Wider path hashes (2 and 3 bytes per hop, path_hash_mode 1 and 2) through
+// the same chain: a direct REQ out, its ACK back along the reversed path, and
+// a flood. Each repeater must recognise itself, strip its own hash and pass
+// the packet on, once.
+class HashSizeChain : public ::testing::TestWithParam<int> { };
+
+TEST_P(HashSizeChain, DirectAckAndFloodGetThrough) {
+  FAULT_ISOLATED({
+    const uint8_t sz = (uint8_t)GetParam();
+    Chain c(4, 1100 + sz);
+    std::vector<uint8_t> out, back;
+    for (int i = 1; i <= c.k; i++) out.insert(out.end(), c.rig(i).node->self_id.pub_key, c.rig(i).node->self_id.pub_key + sz);
+    for (int i = c.k; i >= 1; i--) back.insert(back.end(), c.rig(i).node->self_id.pub_key, c.rig(i).node->self_id.pub_key + sz);
+    const uint8_t enc = (uint8_t)(((sz - 1) << 6) | c.k);
+
+    uint8_t data[24];
+    memset(data, 0xE1, sizeof(data));
+    auto p = c.src().createDatagram(PAYLOAD_TYPE_REQ, c.dst().self_id, c.src().secretFor(c.dst().self_id), data, sizeof(data));
+    ASSERT_NE(p, nullptr);
+    c.src().sendDirect(p, out.data(), enc);
+    ASSERT_TRUE(runUntilQuiet(c.clock, c.all(), 120000, 1));
+    EXPECT_NE(arrival(c.dst(), 0xE1), 0ul) << "direct REQ with " << (int)sz << "-byte hashes lost";
+
+    const uint32_t crc = 0x5EED0000u + sz;
+    auto a = c.dst().createAck(crc);
+    ASSERT_NE(a, nullptr);
+    c.dst().sendDirect(a, back.data(), enc);
+    ASSERT_TRUE(runUntilQuiet(c.clock, c.all(), 120000, 1));
+    EXPECT_NE(std::find(c.src().acks.begin(), c.src().acks.end(), crc), c.src().acks.end())
+        << "ACK with " << (int)sz << "-byte hashes lost";
+    for (int i = 1; i <= c.k; i++) EXPECT_LE(countAckTx(c.rig(i).radio, crc), 1) << "repeater " << i;
+
+    memset(data, 0xE2, sizeof(data));
+    auto f = c.src().createDatagram(PAYLOAD_TYPE_TXT_MSG, c.dst().self_id, c.src().secretFor(c.dst().self_id), data, sizeof(data));
+    ASSERT_NE(f, nullptr);
+    c.src().sendFlood(f, kNoDelay, sz);
+    ASSERT_TRUE(runUntilQuiet(c.clock, c.all(), 120000, 1));
+    EXPECT_NE(arrival(c.dst(), 0xE2), 0ul) << "flood with " << (int)sz << "-byte hashes lost";
+    c.expectAllQuiescent();
+  });
+}
+
+INSTANTIATE_TEST_SUITE_P(RepeaterChain, HashSizeChain, ::testing::Values(1, 2, 3));
