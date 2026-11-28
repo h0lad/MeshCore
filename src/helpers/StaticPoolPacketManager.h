@@ -19,6 +19,7 @@ public:
     return _table[i];
   }
   mesh::Packet* removeByIdx(int i);
+  int indexOfLowestPriority(uint8_t above) const;   // largest priority value above 'above' (newest on ties), or -1
 };
 
 class StaticPoolPacketManager : public mesh::PacketManager {
@@ -39,4 +40,5 @@ public:
   void queueInbound(mesh::Packet* packet, uint32_t scheduled_for) override;
   mesh::Packet* getNextInbound(uint32_t now) override;
   int getInboundTotal() const override;
+  mesh::Packet* removeLowestPriorityOutbound(uint8_t above_priority) override;
 };

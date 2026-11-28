@@ -273,6 +273,9 @@ public:
   mesh::Packet* getNextOutbound(uint32_t now) override { return take(StaticPoolPacketManager::getNextOutbound(now), QUEUED_OUT); }
   mesh::Packet* getNextInbound(uint32_t now) override { return take(StaticPoolPacketManager::getNextInbound(now), QUEUED_IN); }
   mesh::Packet* removeOutboundByIdx(int i) override { return take(StaticPoolPacketManager::removeOutboundByIdx(i), QUEUED_OUT); }
+  mesh::Packet* removeLowestPriorityOutbound(uint8_t above) override {
+    return take(StaticPoolPacketManager::removeLowestPriorityOutbound(above), QUEUED_OUT);
+  }
 
   int countHeld() const { return count(HELD); }
   int countQueued() const { return count(QUEUED_OUT) + count(QUEUED_IN); }

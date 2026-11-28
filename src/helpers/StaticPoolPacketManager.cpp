@@ -57,6 +57,14 @@ mesh::Packet* PacketQueue::removeByIdx(int i) {
   return item;
 }
 
+int PacketQueue::indexOfLowestPriority(uint8_t above) const {
+  int idx = -1;
+  for (int j = 0; j < _num; j++) {
+    if (_pri_table[j] > above && (idx < 0 || _pri_table[j] >= _pri_table[idx])) idx = j;
+  }
+  return idx;
+}
+
 bool PacketQueue::add(mesh::Packet* packet, uint8_t priority, uint32_t scheduled_for) {
   if (_num == _size) {
     return false;
@@ -131,4 +139,8 @@ mesh::Packet* StaticPoolPacketManager::getNextInbound(uint32_t now) {
 
 int StaticPoolPacketManager::getInboundTotal() const {
   return rx_queue.count();
+}
+
+mesh::Packet* StaticPoolPacketManager::removeLowestPriorityOutbound(uint8_t above_priority) {
+  return send_queue.removeByIdx(send_queue.indexOfLowestPriority(above_priority));
 }

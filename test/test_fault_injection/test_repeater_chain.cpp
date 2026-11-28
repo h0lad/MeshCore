@@ -207,3 +207,51 @@ TEST(RepeaterChain, ThrottledRepeaterWithFullPoolStillForwardsDirectTraffic) {
                                              << " (" << arrived << " of " << sent.size() << " arrived)";
   });
 }
+
+// The pool-full eviction in detail, on a repeater that never gets to transmit
+// (its budget never covers a send): only a frame routed through this node may
+// push out a queued flood, and queued direct traffic is never pushed out.
+TEST(RepeaterChain, FullPoolMakesRoomOnlyForTrafficRoutedThroughIt) {
+  FAULT_ISOLATED({
+    VirtualClock clock;
+    RepeaterPrefs rp;
+    rp.airtime_factor = 9.0f;
+    rp.duty_cycle_window_ms = 60000;
+    Rig rep(clock, 900, 4, nullptr, RepeaterNode::factory(rp));
+    rep.radio.faults.airtime_override = 10000000;   // budget never covers a max-size packet: nothing is sent
+    Rig other(clock, 901, 16);
+    const uint8_t me = rep.node->self_id.pub_key[0];
+    const uint8_t not_me = (uint8_t)(me ^ 0x5A);
+    uint8_t data[16] = {1, 2, 3};
+    other.node->addPeer(rep.node->self_id);
+    const uint8_t* sec = other.node->secretFor(rep.node->self_id);
+    auto feed = [&](const std::vector<uint8_t>& f) { rep.radio.inject(f); rep.node->loop(); clock.advance(1); };
+    auto directVia = [&](uint8_t hop, uint8_t tag) {
+      data[0] = tag;
+      return finish(other, other.node->createDatagram(PAYLOAD_TYPE_REQ, rep.node->self_id, sec, data, sizeof(data)),
+                    ROUTE_TYPE_DIRECT, {hop, 0x33});
+    };
+
+    for (int i = 0; i < 4; i++) feed(finish(other, other.advert(), ROUTE_TYPE_FLOOD, {0x10}));
+    ASSERT_EQ(rep.mgr.getFreeCount(), 0);
+    ASSERT_EQ(rep.mgr.getOutboundTotal(), 4);
+
+    feed(directVia(not_me, 0xA1));   // overheard, the next hop is someone else
+    feed(finish(other, other.advert(), ROUTE_TYPE_DIRECT));   // zero-hop broadcast
+    EXPECT_EQ(rep.mgr.getOutboundTotal(), 4) << "a frame not routed through this node displaced a queued flood";
+
+    for (int i = 0; i < 4; i++) feed(directVia(me, (uint8_t)(0xB0 + i)));   // routed through us: each takes a flood's slot
+    EXPECT_EQ(rep.mgr.getOutboundTotal(), 4);
+    int direct_queued = 0;
+    for (int i = 0; i < rep.mgr.getOutboundTotal(); i++)
+      if (rep.mgr.getOutboundByIdx(i)->isRouteDirect()) direct_queued++;
+    EXPECT_EQ(direct_queued, 4) << "routed-through frames did not replace the queued floods";
+
+    feed(directVia(me, 0xC0));   // pool now full of direct traffic: nothing may be pushed out
+    direct_queued = 0;
+    for (int i = 0; i < rep.mgr.getOutboundTotal(); i++)
+      if (rep.mgr.getOutboundByIdx(i)->isRouteDirect()) direct_queued++;
+    EXPECT_EQ(direct_queued, 4);
+    EXPECT_TRUE(rep.mgr.violations.empty());
+  });
+}

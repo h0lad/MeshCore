@@ -37,6 +37,8 @@ class Mesh : public Dispatcher {
 protected:
   DispatcherAction onRecvPacket(Packet* pkt) override;
 
+  bool isRoutedThroughUs(const uint8_t raw[], int len) override;
+
   virtual uint32_t getCADFailRetryDelay() const override;
 
   /**

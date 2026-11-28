@@ -218,6 +218,16 @@ void Dispatcher::checkRecv() {
       logRxRaw(snr, rssi, raw, len);
 
       pkt = _mgr->allocNew();
+      if (pkt == NULL && isRoutedThroughUs(raw, len)) {
+        // Pool full, typically of queued floods while the TX budget holds them back. A frame
+        // routed through this node has no other path, a flood usually has. Make room by dropping
+        // the least important queued packet that is not itself direct (priority 0) traffic.
+        Packet* victim = _mgr->removeLowestPriorityOutbound(0);
+        if (victim) {
+          _mgr->free(victim);
+          pkt = _mgr->allocNew();
+        }
+      }
       if (pkt == NULL) {
         MESH_DEBUG_PRINTLN("%s Dispatcher::checkRecv(): WARNING: received data, no unused packets available!", getLogDateTime());
       } else {

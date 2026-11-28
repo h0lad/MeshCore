@@ -105,6 +105,13 @@ public:
   virtual void queueInbound(Packet* packet, uint32_t scheduled_for) = 0;
   virtual Packet* getNextInbound(uint32_t now) = 0;
   virtual int getInboundTotal() const = 0;
+
+  /**
+   * \brief  removes the least important queued outbound packet (largest priority value),
+   *         if its priority is above 'above_priority'. The caller owns (and must free) it.
+   * \returns  NULL if there is no such packet (or the manager does not support this)
+   */
+  virtual Packet* removeLowestPriorityOutbound(uint8_t above_priority) { return NULL; }
 };
 
 typedef uint32_t  DispatcherAction;
@@ -164,6 +171,12 @@ protected:
   virtual DispatcherAction onRecvPacket(Packet* pkt) = 0;
 
   virtual void logRxRaw(float snr, float rssi, const uint8_t raw[], int len) { }   // custom hook
+
+  /**
+   * \returns  true if this raw frame is routed through this node (it has no other way to go),
+   *        so it may displace a queued flood when the packet pool is full
+   */
+  virtual bool isRoutedThroughUs(const uint8_t raw[], int len) { return false; }
 
   virtual void logRx(Packet* packet, int len, float score) { }   // hooks for custom logging
   virtual void logTx(Packet* packet, int len) { }

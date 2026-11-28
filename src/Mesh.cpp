@@ -38,6 +38,19 @@ int Mesh::searchChannelsByHash(const uint8_t* hash, GroupChannel channels[], int
   return 0;  // not found
 }
 
+bool Mesh::isRoutedThroughUs(const uint8_t raw[], int len) {
+  if (len < 2) return false;
+  uint8_t route = raw[0] & PH_ROUTE_MASK;
+  if (route != ROUTE_TYPE_DIRECT && route != ROUTE_TYPE_TRANSPORT_DIRECT) return false;
+  if (((raw[0] >> PH_TYPE_SHIFT) & PH_TYPE_MASK) == PAYLOAD_TYPE_TRACE) return false;   // its path holds SNRs, not hops
+  int i = (route == ROUTE_TYPE_TRANSPORT_DIRECT) ? 5 : 1;
+  if (i >= len) return false;
+  uint8_t path_len = raw[i++];
+  uint8_t hash_size = (path_len >> 6) + 1;
+  if ((path_len & 63) == 0 || hash_size == 4 || i + hash_size > len) return false;   // zero hop, or reserved / short
+  return self_id.isHashMatch(&raw[i], hash_size);
+}
+
 DispatcherAction Mesh::onRecvPacket(Packet* pkt) {
   if (pkt->isRouteDirect() && pkt->getPayloadType() == PAYLOAD_TYPE_TRACE) {
     if (pkt->payload_len >= 9   // tag + auth_code + flags
