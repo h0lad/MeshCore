@@ -255,3 +255,41 @@ TEST(RepeaterChain, FullPoolMakesRoomOnlyForTrafficRoutedThroughIt) {
     EXPECT_TRUE(rep.mgr.violations.empty());
   });
 }
+
+// A throttled repeater's delay is set by how fast its TX budget refills: at
+// 1 / (1 + airtime_factor) of elapsed time. Measured over 10 s after the
+// budget has been spent, at loop periods of 1 ms (a spinning main loop) and
+// 7 ms (a loop that also does some work).
+class BudgetRefill : public ::testing::TestWithParam<std::tuple<float, int>> { };
+
+TEST_P(BudgetRefill, MatchesTheConfiguredDutyCycle) {
+  FAULT_ISOLATED({
+    const float af = std::get<0>(GetParam());
+    const int step = std::get<1>(GetParam());
+    VirtualClock clock;
+    RepeaterPrefs rp;
+    rp.airtime_factor = af;
+    rp.duty_cycle_window_ms = 60000;
+    Rig r(clock, 950, 8, nullptr, RepeaterNode::factory(rp));
+    const double duty = 1.0 / (1.0 + af);
+    const unsigned long max_budget = (unsigned long)(60000 * duty);
+    r.radio.faults.airtime_override = (long)max_budget;   // one send spends the whole budget
+    r.node->sendFlood(r.advert());
+    r.node->sendFlood(r.advert());   // the second one has to wait for the budget to refill
+    for (int i = 0; i < 200000 && r.radio.n_tx_started < 1; i++) { clock.advance(1); r.node->loop(); }
+    for (int i = 0; i < 200000 && r.radio.isSending(); i++) { clock.advance(1); r.node->loop(); }
+    ASSERT_EQ(r.radio.n_tx_started, 1u);
+    clock.advance(1);
+    r.node->loop();
+    const unsigned long b0 = r.node->getRemainingTxBudget();
+    for (int t = 0; t < 10000; t += step) { clock.advance(step); r.node->loop(); }
+    ASSERT_EQ(r.radio.n_tx_started, 1u) << "sent again within the window, cannot measure";
+    const double gained = (double)(r.node->getRemainingTxBudget() - b0);
+    EXPECT_GE(gained, 0.97 * 10000 * duty) << "airtime_factor " << af << ", loop every " << step
+                                           << " ms: budget refilled " << gained << " ms in 10 s, expected "
+                                           << 10000 * duty;
+  });
+}
+
+INSTANTIATE_TEST_SUITE_P(RepeaterChain, BudgetRefill, ::testing::Combine(
+    ::testing::Values(0.5f, 1.0f, 1.5f, 2.0f, 3.0f, 9.0f), ::testing::Values(1, 7)));
