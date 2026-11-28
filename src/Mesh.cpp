@@ -431,7 +431,9 @@ Packet* Mesh::createAdvert(const LocalIdentity& id, const uint8_t* app_data, siz
 
   uint8_t* signature = &packet->payload[len]; len += SIGNATURE_SIZE;  // will fill this in later
 
-  memcpy(&packet->payload[len], app_data, app_data_len); len += app_data_len;
+  if (app_data_len > 0) {   // app_data defaults to NULL, and memcpy() from NULL is UB even for 0 bytes
+    memcpy(&packet->payload[len], app_data, app_data_len); len += app_data_len;
+  }
 
   packet->payload_len = len;
 
@@ -440,7 +442,7 @@ Packet* Mesh::createAdvert(const LocalIdentity& id, const uint8_t* app_data, siz
     int msg_len = 0;
     memcpy(&message[msg_len], id.pub_key, PUB_KEY_SIZE); msg_len += PUB_KEY_SIZE;
     memcpy(&message[msg_len], &emitted_timestamp, 4); msg_len += 4;
-    memcpy(&message[msg_len], app_data, app_data_len); msg_len += app_data_len;
+    if (app_data_len > 0) { memcpy(&message[msg_len], app_data, app_data_len); msg_len += app_data_len; }
 
     id.sign(signature, message, msg_len);
   }
