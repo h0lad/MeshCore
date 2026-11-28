@@ -110,6 +110,22 @@ TEST_P(AckForwarding, EachRepeaterForwardsTheAckOnce) {
 
 INSTANTIATE_TEST_SUITE_P(RepeaterChain, AckForwarding, ::testing::Values(0, 1));
 
+// ...and an ACK sent as a lone multipart copy (its plain follow-up lost) still
+// gets all the way back.
+TEST(RepeaterChain, LoneMultipartAckStillArrives) {
+  FAULT_ISOLATED({
+    Chain c(3, 650);
+    const uint32_t crc = 0x0D15EA5E;
+    auto path = c.pathToSrc();
+    auto a1 = c.dst().createMultiAck(crc, 1);
+    ASSERT_NE(a1, nullptr);
+    c.dst().sendDirect(a1, path.data(), (uint8_t)path.size(), 200);
+    ASSERT_TRUE(runUntilQuiet(c.clock, c.all(), 120000, 1));
+    EXPECT_NE(std::find(c.src().acks.begin(), c.src().acks.end(), crc), c.src().acks.end()) << "ACK never arrived";
+    c.expectAllQuiescent();
+  });
+}
+
 // A repeater held back by its airtime budget (airtime factor 9 = 10% duty
 // cycle, as on EU 10% sub-bands) while a neighbour floods it faster than it
 // may transmit. Floods pile up in its queue. Direct traffic through it (DMs,
