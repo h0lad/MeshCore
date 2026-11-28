@@ -53,7 +53,12 @@ void Dispatcher::updateTxBudget() {
 }
 
 int Dispatcher::calcRxDelay(float score, uint32_t air_time) const {
-  return (int) ((pow(10, 0.85f - score) - 1.0) * air_time);
+  double d = (pow(10, 0.85f - score) - 1.0) * air_time;
+  // score in 0..1 and a sane airtime keep this small, but a double outside int range (or NaN)
+  // cast to int is UB: saturate (the caller clamps to MAX_RX_DELAY_MILLIS anyway)
+  if (!(d < MAX_RX_DELAY_MILLIS)) return MAX_RX_DELAY_MILLIS;   // also NaN
+  if (d < 0) return 0;   // anything below 50 is processed immediately
+  return (int) d;
 }
 
 uint32_t Dispatcher::getCADFailRetryDelay() const {
@@ -217,7 +222,10 @@ void Dispatcher::checkRecv() {
         MESH_DEBUG_PRINTLN("%s Dispatcher::checkRecv(): WARNING: received data, no unused packets available!", getLogDateTime());
       } else {
         if (tryParsePacket(pkt, raw, len)) {
-          pkt->_snr = snr * 4.0f;
+          // _snr is int8_t in quarter dB, i.e. -32..+31.75 dB. Out-of-range floats (or NaN)
+          // cast to int8_t are UB, so saturate instead of trusting the driver.
+          float snr4 = snr * 4.0f;
+          pkt->_snr = snr4 >= 127.0f ? 127 : (snr4 > -128.0f ? (int8_t)snr4 : -128);
           score = _radio->packetScore(snr, len);
           air_time = _radio->getEstAirtimeFor(len);
           rx_air_time += air_time;

@@ -243,6 +243,7 @@ TEST_P(ExtremeRadioMetadata, FloodAndDirectFrames) {
     pr.b.radio.faults.snr = GetParam().first;
     pr.b.radio.faults.score = GetParam().second;
     for (auto& fr : corpus) deliverAndSettle(pr, fr.bytes);
+    runUntilQuiet(pr.clock, {&pr.b}, 60000);   // a NaN / huge score saturates to the 32 s max rx delay
     pr.b.expectQuiescent();
   });
 }
