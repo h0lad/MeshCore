@@ -288,8 +288,15 @@ void Dispatcher::processRecvPacket(Packet* pkt) {
 }
 
 void Dispatcher::checkSend() {
-  if (_mgr->getOutboundCount(_ms->getMillis()) == 0) return;
-  
+  if (_mgr->getOutboundCount(_ms->getMillis()) == 0) {
+    // Keep next_tx_time from going stale while there is nothing to send. Left alone, it
+    // drifts more than half the millis() range into the past after ~24.8 days without a
+    // transmit (32-bit MCUs), millisHasNowPassed() then reads it as being in the future,
+    // and the next packet waits up to another 24.8 days.
+    if (millisHasNowPassed(next_tx_time)) next_tx_time = _ms->getMillis();
+    return;
+  }
+
   updateTxBudget();
   
   uint32_t est_airtime = _radio->getEstAirtimeFor(MAX_TRANS_UNIT);
