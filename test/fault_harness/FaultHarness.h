@@ -29,6 +29,7 @@
 #include <cmath>
 #include <cstdio>
 #include <deque>
+#include <functional>
 #include <map>
 #include <memory>
 #include <string>
@@ -101,7 +102,23 @@ struct RadioFaults {
   float  snr = 6.0f;
   float  score = 0.5f;
   long   airtime_override = -1;   // >= 0: getEstAirtimeFor() returns this
+
+  // airtime model: lora_sf == 0 is a simple 20 ms + len/2 model, otherwise the
+  // Semtech LoRa time-on-air formula (explicit header, CRC on)
+  int    lora_sf = 0;
+  float  lora_bw_khz = 62.5f;
+  int    lora_cr = 1;           // 1..4 = coding rate 4/5..4/8
+  int    lora_preamble = 16;
 };
+
+// LoRa time-on-air in ms (Semtech AN1200.13), explicit header, CRC on.
+inline uint32_t loraTimeOnAirMs(int len, int sf, float bw_khz, int cr, int preamble) {
+  double tsym = (double)(1 << sf) / bw_khz;
+  int de = tsym > 16.0 ? 1 : 0;   // low data rate optimisation
+  double num = 8.0 * len - 4.0 * sf + 28 + 16;
+  int payload_sym = 8 + std::max((int)std::ceil(num / (4.0 * (sf - 2 * de))) * (cr + 4), 0);
+  return (uint32_t)std::ceil((preamble + 4.25) * tsym + payload_sym * tsym);
+}
 
 class VirtualAir;
 
@@ -151,6 +168,8 @@ public:
 
   uint32_t getEstAirtimeFor(int len_bytes) override {
     if (faults.airtime_override >= 0) return (uint32_t)faults.airtime_override;
+    if (faults.lora_sf > 0)
+      return loraTimeOnAirMs(len_bytes, faults.lora_sf, faults.lora_bw_khz, faults.lora_cr, faults.lora_preamble);
     return 20 + (uint32_t)len_bytes / 2;
   }
   float packetScore(float, int) override { return faults.score; }
@@ -161,20 +180,30 @@ public:
     if (_p.chance(faults.tx_start_fail)) { n_tx_start_failed++; return false; }
     _tx.assign(bytes, bytes + len);
     tx_log.push_back(_tx);
+    tx_times.push_back(_clock->getMillis());
     _sending = true;
     _delivered = false;
-    _tx_end = _clock->getMillis() + getEstAirtimeFor(len);
+    _tx_start = _clock->getMillis();
+    _tx_end = _tx_start + getEstAirtimeFor(len);
     n_tx_started++;
+    beginAirTx();
     return true;
   }
   bool isSendComplete() override;   // needs VirtualAir, defined below
   void onSendFinished() override { _sending = false; }
   bool isInRecvMode() const override { return !_sending && !faults.stuck_not_in_rx; }
-  bool isReceiving() override { return faults.channel_busy; }
+  bool isReceiving() override;      // needs VirtualAir (carrier sense), defined below
   float getLastSNR() const override { return faults.snr; }
   float getLastRSSI() const override { return -90.0f; }
 
   bool isSending() const { return _sending; }
+  unsigned long txStart() const { return _tx_start; }
+  unsigned long txEnd() const { return _tx_end; }
+  std::vector<unsigned long> tx_times;   // start time of each tx_log entry
+
+private:
+  unsigned long _tx_start = 0;
+  void beginAirTx();
 };
 
 // ---------------------------------------------------------------------------
@@ -291,23 +320,66 @@ public:
   std::map<std::pair<int,int>, LinkFaults> links;   // (from, to) -> faults, absent means no link
   uint64_t n_transmissions = 0;
 
+  // Realistic channel (off by default): a radio cannot receive while it
+  // transmits (half duplex), two audible transmissions that overlap destroy
+  // each other at the receiver (no capture), and isReceiving() reports a
+  // neighbour's transmission in progress (what listen-before-talk sees).
+  bool realistic = false;
+  uint64_t n_collisions = 0, n_half_duplex_losses = 0;
+  struct Tx { int from; unsigned long start, end; };
+  std::vector<Tx> txs;
+
   explicit VirtualAir(uint64_t seed = 7) : _p(seed) { }
 
   int add(FaultyRadio& r) { r.air = this; radios.push_back(&r); return (int)radios.size() - 1; }
   void link(int a, int b, LinkFaults f = LinkFaults()) { links[{a, b}] = f; links[{b, a}] = f; }
+  bool hears(int to, int from) const { return links.count({from, to}) != 0; }
+
+  int indexOf(const FaultyRadio* r) const {
+    for (size_t i = 0; i < radios.size(); i++) if (radios[i] == r) return (int)i;
+    return -1;
+  }
+
+  void beginTx(const FaultyRadio* r, unsigned long start, unsigned long end) {
+    if (!realistic) return;
+    // keep a minute of history, enough for any overlap check
+    txs.erase(std::remove_if(txs.begin(), txs.end(), [&](const Tx& t) { return (long)(start - t.end) > 60000; }), txs.end());
+    txs.push_back({indexOf(r), start, end});
+  }
+
+  bool audibleAt(const FaultyRadio* r, unsigned long now) const {
+    if (!realistic) return false;
+    int j = indexOf(r);
+    for (auto& t : txs)
+      if (t.from != j && hears(j, t.from) && (long)(now - t.start) >= 0 && (long)(t.end - now) > 0) return true;
+    return false;
+  }
 
   void deliver(const FaultyRadio* from, const std::vector<uint8_t>& frame) {
     n_transmissions++;
-    int src = -1;
-    for (size_t i = 0; i < radios.size(); i++) if (radios[i] == from) src = (int)i;
+    int src = indexOf(from);
     for (size_t j = 0; j < radios.size(); j++) {
       auto it = links.find({src, (int)j});
       if (it == links.end()) continue;
+      if (realistic && lostAt((int)j, src, from->txStart(), from->txEnd())) continue;
       if (_p.chance(it->second.drop)) continue;
       std::vector<uint8_t> f = frame;
       if (_p.chance(it->second.bitflip)) f[_p.below(f.size())] ^= (uint8_t)(1u << _p.below(8));
       radios[j]->inject(f);
     }
+  }
+
+private:
+  // Is the frame src sent during [start, end) lost at receiver j?
+  bool lostAt(int j, int src, unsigned long start, unsigned long end) {
+    for (auto& t : txs) {
+      if (t.from == src && t.start == start) continue;   // the frame itself
+      bool overlaps = (long)(t.start - end) < 0 && (long)(t.end - start) > 0;
+      if (!overlaps) continue;
+      if (t.from == j) { n_half_duplex_losses++; return true; }
+      if (hears(j, t.from)) { n_collisions++; return true; }
+    }
+    return false;
   }
 };
 
@@ -322,6 +394,14 @@ inline bool FaultyRadio::isSendComplete() {
   return true;
 }
 
+inline bool FaultyRadio::isReceiving() {
+  return faults.channel_busy || (air && air->audibleAt(this, _clock->getMillis()));
+}
+
+inline void FaultyRadio::beginAirTx() {
+  if (air) air->beginTx(this, _tx_start, _tx_end);
+}
+
 // ---------------------------------------------------------------------------
 class TestNode : public mesh::Mesh {
 public:
@@ -334,9 +414,10 @@ public:
   int num_matches = 0;
 
   // what arrived, so tests can assert on it
-  struct DataMsg { uint8_t type; int peer; std::vector<uint8_t> data; };
+  struct DataMsg { uint8_t type; int peer; std::vector<uint8_t> data; unsigned long at; };
   std::vector<DataMsg> data_msgs;
   std::vector<uint32_t> acks;
+  std::vector<unsigned long> ack_times;   // millis at which each of acks[] arrived
   std::vector<std::vector<uint8_t>> adverts;   // pub keys
   std::vector<std::vector<uint8_t>> group_msgs;
   std::vector<std::vector<uint8_t>> anon_msgs;
@@ -347,6 +428,7 @@ public:
     : mesh::Mesh(radio, ms, rng, rtc, mgr, tables) {
     self_id = mesh::LocalIdentity(&rng);
   }
+  virtual ~TestNode() = default;   // Mesh has no virtual destructor, and Rig deletes subclasses through TestNode*
 
   void addPeer(const mesh::Identity& id) {
     Peer p;
@@ -402,7 +484,7 @@ protected:
     EXPECT_LT(sender_idx, num_matches);
     if (len > MAX_PACKET_PAYLOAD) len = MAX_PACKET_PAYLOAD;
     int peer = (sender_idx >= 0 && sender_idx < num_matches) ? matches[sender_idx] : -1;
-    data_msgs.push_back({type, peer, std::vector<uint8_t>(data, data + len)});
+    data_msgs.push_back({type, peer, std::vector<uint8_t>(data, data + len), _ms->getMillis()});
   }
   bool onPeerPathRecv(mesh::Packet* pkt, int, const uint8_t*, uint8_t* path, uint8_t path_len, uint8_t, uint8_t*, uint8_t extra_len) override {
     checkPacket(pkt, "onPeerPathRecv");
@@ -429,7 +511,11 @@ protected:
     if (len > MAX_PACKET_PAYLOAD) len = MAX_PACKET_PAYLOAD;
     group_msgs.emplace_back(data, data + len);
   }
-  void onAckRecv(mesh::Packet* pkt, uint32_t crc) override { checkPacket(pkt, "onAckRecv"); acks.push_back(crc); }
+  void onAckRecv(mesh::Packet* pkt, uint32_t crc) override {
+    checkPacket(pkt, "onAckRecv");
+    acks.push_back(crc);
+    ack_times.push_back(_ms->getMillis());
+  }
   void onTraceRecv(mesh::Packet* pkt, uint32_t, uint32_t, uint8_t, const uint8_t*, const uint8_t*, uint8_t) override {
     checkPacket(pkt, "onTraceRecv");
     n_traces++;
@@ -456,9 +542,16 @@ struct Rig {
   FakeRTC rtc;
   std::unique_ptr<TestNode> node;
 
-  Rig(VirtualClock& clock, uint64_t seed, int pool = 16, mesh::MeshTables* tables_override = nullptr)
+  // Builds the node. Default: a plain TestNode. Repeater tests pass one that
+  // builds a RepeaterNode (see Repeater.h).
+  using NodeFactory = std::function<TestNode*(mesh::Radio&, mesh::MillisecondClock&, mesh::RNG&,
+                                              mesh::RTCClock&, mesh::PacketManager&, mesh::MeshTables&)>;
+
+  Rig(VirtualClock& clock, uint64_t seed, int pool = 16, mesh::MeshTables* tables_override = nullptr,
+      NodeFactory make = nullptr)
     : radio(clock, seed * 31 + 1), mgr(pool, seed * 17 + 3), rng(seed) {
-    node.reset(new TestNode(radio, clock, rng, rtc, mgr, tables_override ? *tables_override : tables));
+    mesh::MeshTables& t = tables_override ? *tables_override : tables;
+    node.reset(make ? make(radio, clock, rng, rtc, mgr, t) : new TestNode(radio, clock, rng, rtc, mgr, t));
     node->begin();
   }
 
