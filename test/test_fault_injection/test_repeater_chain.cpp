@@ -288,6 +288,8 @@ TEST_P(BudgetRefill, MatchesTheConfiguredDutyCycle) {
     EXPECT_GE(gained, 0.97 * 10000 * duty) << "airtime_factor " << af << ", loop every " << step
                                            << " ms: budget refilled " << gained << " ms in 10 s, expected "
                                            << 10000 * duty;
+    EXPECT_LE(gained, 1.03 * 10000 * duty + 1) << "airtime_factor " << af << ", loop every " << step
+                                               << " ms: budget over-refilled to " << gained << " ms in 10 s";
   });
 }
 

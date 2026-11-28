@@ -140,6 +140,7 @@ class Dispatcher {
   uint32_t n_sent_flood, n_sent_direct;
   uint32_t n_recv_flood, n_recv_direct;
   unsigned long tx_budget_ms;
+  float tx_budget_carry;   // fraction of a ms of budget not yet added to tx_budget_ms
   unsigned long last_budget_update;
   unsigned long duty_cycle_window_ms;
 
@@ -164,6 +165,7 @@ protected:
     radio_nonrx_start = 0;
     prev_isrecv_mode = true;
     tx_budget_ms = 0;
+    tx_budget_carry = 0;
     last_budget_update = 0;
     duty_cycle_window_ms = 3600000;
   }

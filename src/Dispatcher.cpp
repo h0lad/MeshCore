@@ -25,6 +25,7 @@ void Dispatcher::begin() {
   duty_cycle_window_ms = getDutyCycleWindowMs();
   float duty_cycle = 1.0f / (1.0f + getAirtimeBudgetFactor());
   tx_budget_ms = (unsigned long)(duty_cycle_window_ms * duty_cycle);
+  tx_budget_carry = 0;
   last_budget_update = _ms->getMillis();
 
   _radio->begin();
@@ -38,17 +39,21 @@ float Dispatcher::getAirtimeBudgetFactor() const {
 void Dispatcher::updateTxBudget() {
   unsigned long now = _ms->getMillis();
   unsigned long elapsed = now - last_budget_update;
+  last_budget_update = now;
 
   float duty_cycle = 1.0f / (1.0f + getAirtimeBudgetFactor());
   unsigned long max_budget = (unsigned long)(getDutyCycleWindowMs() * duty_cycle);
-  unsigned long refill = (unsigned long)(elapsed * duty_cycle);
-  
-  if (refill > 0) {
-    tx_budget_ms += refill;
-    if (tx_budget_ms > max_budget) {
-      tx_budget_ms = max_budget;
-    }
-    last_budget_update = now;
+  // Carry the fraction over to the next update. Truncating it on every call lost up to 1 ms
+  // per call, which cost up to ~40% of the budget depending on airtime factor and loop period.
+  float refill = elapsed * duty_cycle + tx_budget_carry;
+
+  if (tx_budget_ms >= max_budget || refill >= (float)(max_budget - tx_budget_ms)) {
+    tx_budget_ms = max_budget;
+    tx_budget_carry = 0;
+  } else {
+    unsigned long whole = (unsigned long)refill;
+    tx_budget_carry = refill - whole;
+    tx_budget_ms += whole;
   }
 }
 
