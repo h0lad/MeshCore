@@ -218,6 +218,21 @@ TEST(RxFaults, TraceAtHopLimitIsNotExtended) {
   });
 }
 
+// ...but a TRACE that has done all 63 hops and is back home must still be
+// delivered.
+TEST(RxFaults, TraceEndingAtHopLimitIsStillDelivered) {
+  FAULT_ISOLATED({
+    Pair pr;
+    std::vector<uint8_t> tr = {ROUTE_TYPE_DIRECT | (PAYLOAD_TYPE_TRACE << PH_TYPE_SHIFT), 63};
+    tr.insert(tr.end(), 63, 0x10);                      // 63 SNRs
+    const uint8_t hdr[9] = {7, 0, 0, 0, 8, 0, 0, 0, 0};
+    tr.insert(tr.end(), hdr, hdr + 9);
+    tr.insert(tr.end(), 63, 0x77);                      // 63 hops, all done
+    deliverAndSettle(pr, tr);
+    EXPECT_EQ(pr.b.node->n_traces, 1);
+  });
+}
+
 // Out-of-range SNR / score values from the driver.
 class ExtremeRadioMetadata : public ::testing::TestWithParam<std::pair<float, float>> { };
 
